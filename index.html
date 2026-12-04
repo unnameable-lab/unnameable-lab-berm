@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berm — 遡上域の砂</title>
+<style>
+html,body{margin:0;height:100%;background:#0a0c10;color:#d6dbe2;font-family:-apple-system,"Hiragino Sans","Yu Gothic",sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#ov{pointer-events:none}
+#head{position:fixed;left:16px;top:12px;right:16px;pointer-events:none}
+#head b{font-weight:500;font-size:17px;font-style:italic;letter-spacing:.04em}
+#head span{display:block;font-size:11px;color:#8794a5;margin-top:2px;line-height:1.5}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:10px 16px 14px;background:rgba(10,12,16,.82);max-width:720px;margin:0 auto}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+.row .k{color:#93a1b3}.row .v{font-variant-numeric:tabular-nums;white-space:nowrap}
+.acc{color:#e8c98a}.ero{color:#7fc4e8}.non{color:#93a1b3}
+.sl{display:grid;grid-template-columns:5.2em 1fr 3.6em;gap:8px;align-items:center;font-size:12px;margin-top:7px}
+.sl label{color:#93a1b3}.sl input{width:100%;min-width:0;accent-color:#e8c98a}.sl output{text-align:right;font-variant-numeric:tabular-nums}
+#foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:9px}
+#foot small{font-size:10.5px;color:#6f7b8b;line-height:1.5}
+.btns{display:flex;flex-direction:column;gap:6px}
+#foot button{font:inherit;font-size:12px;color:#d6dbe2;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:7px 10px;white-space:nowrap}
+.wl{position:fixed;left:0;right:0;height:0;border-top:1px dashed rgba(255,255,255,.26);pointer-events:none}
+.wl span{position:absolute;right:8px;top:-15px;font-size:10px;color:#93a1b3}
+#msg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:28px;text-align:center;font-size:14px;line-height:1.8;background:#0a0c10}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="ov"></canvas>
+<div id="head"><b>Berm</b><span id="sub">遡上域の砂 ／ 海岸工学講演会論文より 2009</span></div>
+<div id="hw" class="wl"><span>H.W.</span></div>
+<div id="lw" class="wl"><span>L.W.</span></div>
+<div id="panel">
+  <div class="row"><span class="k">沖の波で見る（砂村のC）</span><span class="v" id="rC">—</span></div>
+  <div class="row"><span class="k">遡上域の波（満潮時）</span><span class="v" id="rS">—</span></div>
+  <div class="row"><span class="k">汀線の長周期波（実測）</span><span class="v" id="rL">—</span></div>
+  <div class="row"><span class="k">漂砂量（平均汀線）</span><span class="v" id="rB">—</span></div>
+  <div class="sl"><label for="sa">波の高さ</label><input id="sa" type="range" min="0.2" max="1.2" step="0.02" value="0.5"><output id="oa"></output></div>
+  <div class="sl"><label for="sT">波の周期</label><input id="sT" type="range" min="4" max="14" step="0.5" value="6"><output id="oT"></output></div>
+  <div class="sl"><label for="sL">波群</label><input id="sL" type="range" min="0" max="1" step="0.05" value="0"><output id="oL"></output></div>
+  <div id="foot"><small>波は岸沖1次元の非線形長波方程式（分散なし）。砂は限界シールズ数0.05、沈降速度2 cm/s、浸透つきで、向きの規則はありません。地形変化は早送りです。</small><span class="btns"><button id="snd" type="button">曲を流す</button><button id="reset" type="button">浜を戻す</button></span></div>
+  <audio id="bgm" src="Tidefelt.mp3" loop preload="none"></audio>
+</div>
+<div id="msg"></div>
+<script type="text/wgsl" id="common">
+struct U {
+  dt: f32, time: f32, k: f32, tide: f32,
+  effUp: f32, effBack: f32, Ke: f32, kb: f32,
+  sx: f32, x0: f32, sy: f32, zmid: f32,
+  yc: f32, gsx: f32, gsy: f32, pad: f32,
+};
+struct P { pos: vec2f, state: f32, tdep: f32 };
+const NC: u32 = 512u;
+const LEN: f32 = 60.0;
+const DX: f32 = 60.0 / 512.0;
+fn colOf(x: f32) -> u32 { return u32(clamp(x / DX, 0.0, 511.0)); }
+</script>
+
+<script type="text/wgsl" id="count">
+@group(0) @binding(0) var<storage, read> ps: array<P>;
+@group(0) @binding(1) var<storage, read_write> cnt: array<atomic<u32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= arrayLength(&ps)) { return; }
+  let p = ps[i];
+  if (p.state < 0.5) { atomicAdd(&cnt[colOf(p.pos.x)], 1u); }
+}
+</script>
+
+<script type="text/wgsl" id="update">
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> ps: array<P>;
+@group(0) @binding(2) var<storage, read> cols: array<vec4f>;
+@group(0) @binding(3) var<storage, read> cnt: array<u32>;
+@group(0) @binding(4) var<storage, read> base: array<f32>;
+
+const DELTA: f32 = 0.02;
+const DMIN: f32 = 0.003;
+const DFULL: f32 = 0.012;
+const UC: f32 = 0.12;
+const THC: f32 = 0.05;
+const WS: f32 = 0.02;
+const HMIX: f32 = 0.04;
+const CTH: f32 = 3.43;
+
+fn pcg(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+fn rnd(seed: ptr<function, u32>) -> f32 {
+  *seed = pcg(*seed);
+  return f32(*seed) / 4294967295.0;
+}
+fn bed(c: u32) -> f32 { return base[c] + f32(cnt[c]) * u.k; }
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= arrayLength(&ps)) { return; }
+  var p = ps[i];
+  var seed = i * 1973u + u32(u.time * 613.0) * 9277u + 1u;
+  let c = colOf(p.pos.x);
+  let hc = bed(c);
+  let f = cols[c];
+  if (p.state < 0.5) {
+    if (p.pos.y > hc) { p.pos.y = hc - rnd(&seed) * DELTA; }
+    if (p.pos.y >= hc - DELTA) {
+      let cl = max(c, 1u) - 1u;
+      let cr = min(c + 1u, NC - 1u);
+      let lim = 0.02;
+      let r = rnd(&seed);
+      if (hc - bed(cl) > lim && r < 0.35) {
+        p.pos.x = p.pos.x - DX;
+        p.pos.y = bed(cl);
+      } else if (hc - bed(cr) > lim && r < 0.35) {
+        p.pos.x = p.pos.x + DX;
+        p.pos.y = bed(cr);
+      } else if (f.y > DMIN) {
+        let th = CTH * f.x * f.x;
+        var eff = u.effBack;
+        if (f.x > 0.0) { eff = u.effUp; }
+        let e = u.Ke * pow(max(th - THC, 0.0), 1.5) * (1.0 + u.kb * f.z) * min(1.0, f.y / DFULL) * eff;
+        let prob = min(0.1, e * u.dt / DELTA);
+        if (rnd(&seed) < prob) {
+          p.state = 1.0;
+          p.pos.y = hc + 0.004 + rnd(&seed) * f.y * 0.6;
+        }
+      }
+    }
+  } else {
+    let tau = max(0.3, min(0.5 * f.y, HMIX) / WS);
+    if (f.y <= DMIN || abs(f.x) < UC || rnd(&seed) < u.dt / tau) {
+      p.pos.x = clamp(p.pos.x + (rnd(&seed) - 0.5) * 0.8, 0.3, LEN - 0.3);
+      p.pos.y = bed(colOf(p.pos.x));
+      p.state = 0.0;
+      p.tdep = u.time;
+    } else {
+      p.pos.x = clamp(p.pos.x + f.x * u.dt, 0.3, LEN - 0.3);
+      let c2 = colOf(p.pos.x);
+      p.pos.y = bed(c2) + 0.004 + rnd(&seed) * cols[c2].y * 0.6;
+    }
+  }
+  ps[i] = p;
+}
+</script>
+
+<script type="text/wgsl" id="grains">
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> ps: array<P>;
+struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f };
+fn hashf(v: u32) -> f32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return f32((w >> 22u) ^ w) / 4294967295.0;
+}
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  var q = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+  let p = ps[ii];
+  let n = hashf(ii);
+  var col = vec3f(0.62, 0.53, 0.38) * (0.8 + 0.35 * n);
+  var s = 1.0;
+  if (p.state > 0.5) {
+    col = vec3f(0.98, 0.88, 0.62);
+    s = 1.0;
+  } else if (p.tdep >= 0.0) {
+    let band = u32(p.tdep / u.tide) % 4u;
+    var pal = array<vec3f, 4>(vec3f(0.93, 0.80, 0.52), vec3f(0.55, 0.36, 0.22), vec3f(0.86, 0.62, 0.36), vec3f(0.42, 0.33, 0.30));
+    col = pal[band] * (0.85 + 0.25 * n);
+  }
+  var o: VOut;
+  let cx = (p.pos.x - u.x0) * u.sx;
+  let cy = u.yc + (p.pos.y - u.zmid) * u.sy;
+  o.pos = vec4f(cx + q[vi].x * u.gsx * s, cy + q[vi].y * u.gsy * s, 0.0, 1.0);
+  o.col = col;
+  return o;
+}
+@fragment
+fn fs(in: VOut) -> @location(0) vec4f { return vec4f(in.col, 1.0); }
+</script>
+
+<script type="text/wgsl" id="columns">
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> cols: array<vec4f>;
+@group(0) @binding(2) var<storage, read> cnt: array<u32>;
+@group(0) @binding(3) var<storage, read> base: array<f32>;
+struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec4f };
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  var q = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+  let c = ii % NC;
+  let water = ii >= NC;
+  let hb = base[c] + f32(cnt[c]) * u.k;
+  var z0 = -6.0;
+  var z1 = base[c] + 0.01;
+  var col = vec4f(0.45, 0.385, 0.28, 1.0);
+  if (water) {
+    z0 = hb;
+    let w = max(cols[c].w - hb, 0.0);
+    z1 = hb + w;
+    let a = clamp(0.3 + w * 0.8, 0.0, 0.62);
+    col = vec4f(vec3f(0.2, 0.56, 0.68) * a, a);
+    if (w < 0.004) { z1 = z0; }
+  }
+  let x = (f32(c) + q[vi].x) * DX;
+  let z = mix(z0, z1, q[vi].y);
+  var o: VOut;
+  o.pos = vec4f((x - u.x0) * u.sx, u.yc + (z - u.zmid) * u.sy, 0.0, 1.0);
+  o.col = col;
+  return o;
+}
+@fragment
+fn fs(in: VOut) -> @location(0) vec4f { return in.col; }
+</script>
+<script>
+// 岸沖1次元の非線形長波方程式（有限体積・HLL・静水圧再構成・乾湿）。ページ本体とnodeの検証で同じものを使う。
+const G = 9.81, LEN = 60, NC = 512, DX = LEN / NC, X0 = 22, SLOPE0 = 0.07, TL = 60, TIDE = 150, TAMP = 0.45, HDT = 1 / 120;
+function initBed() { const h = new Float32Array(NC), xc = X0 + 1.0 / SLOPE0; for (let c = 0; c < NC; c++) { const x = (c + 0.5) * DX; h[c] = x < xc ? (x - X0) * SLOPE0 : Math.max(0.78, 1.0 - 0.025 * (x - xc)); } return h; }
+function sunamuraC(p, beta) { const H0 = p.a, L0 = 1.56 * p.T * p.T; return (H0 / L0) * Math.pow(beta, 0.27) * Math.pow(0.00018 / L0, -0.67); }
+function makeHydro(seed) {
+  const st = { u: new Float32Array(NC), d: new Float32Array(NC), bore: new Float32Array(NC), draw: new Float32Array(NC), q: new Float32Array(NC), beta: SLOPE0, t: 0, started: false, kinf: 5e-4, zt: -TAMP, rlp: -TAMP, lwv: 0, lw: 0, lastT: 0,
+    gauge: { crests: [], cur: [], win: false, peak: 0, peakT: 0, low: 0, rising: true, a: 0, T: 0, S: 0, n: 0 } };
+  const F1 = new Float32Array(NC + 1), FL = new Float32Array(NC + 1), FR = new Float32Array(NC + 1);
+  const ph = [1.3 + seed, 4.1 + seed * 0.7, 2.2 + seed * 1.3];
+  function level(t) { return -TAMP * Math.cos(2 * Math.PI * t / TIDE); }
+  function incident(t, p) {
+    const w = 2 * Math.PI / p.T, th = (p.G || 0) * Math.PI / 4;
+    return 0.5 * p.a * (Math.cos(th) * Math.sin(w * t + ph[0]) + Math.sin(th) * Math.sin(w * (1 + p.T / TL) * t + ph[1])) + (p.AL || 0) * Math.sin(2 * Math.PI * t / TL);
+  }
+  function sub(t, z, p, dt) {
+    const d = st.d, q = st.q;
+    for (let i = 0; i <= NC; i++) {
+      let dL, uL, zL, dR, uR, zR;
+      if (i === 0) {
+        zR = z[0]; dR = d[0]; uR = dR > 1e-3 ? q[0] / dR : 0; zL = zR;
+        const d0 = Math.max(0.2, level(t) - zR), c0 = Math.sqrt(G * d0), ci = Math.sqrt(G * Math.max(0.05, d0 + incident(t, p)));
+        const Rp = 2 * (ci - c0) + 2 * ci, Rm = uR - 2 * Math.sqrt(G * dR), cg = Math.max(0.3, (Rp - Rm) / 4);
+        uL = (Rp + Rm) / 2; dL = cg * cg / G;
+      } else if (i === NC) {
+        zL = z[NC - 1]; dL = d[NC - 1]; uL = dL > 1e-3 ? q[NC - 1] / dL : 0; zR = zL; dR = dL; uR = -uL;
+      } else {
+        zL = z[i - 1]; dL = d[i - 1]; uL = dL > 1e-3 ? q[i - 1] / dL : 0; zR = z[i]; dR = d[i]; uR = dR > 1e-3 ? q[i] / dR : 0;
+      }
+      const zm = Math.max(zL, zR), a = Math.max(0, dL + zL - zm), b = Math.max(0, dR + zR - zm);
+      let f1 = 0, f2 = 0;
+      if (a > 1e-6 || b > 1e-6) {
+        const cL = Math.sqrt(G * a), cR = Math.sqrt(G * b), sL = Math.min(uL - cL, uR - cR), sR = Math.max(uL + cL, uR + cR);
+        const a1 = a * uL, a2 = a * uL * uL + 0.5 * G * a * a, b1 = b * uR, b2 = b * uR * uR + 0.5 * G * b * b;
+        if (sL >= 0) { f1 = a1; f2 = a2; } else if (sR <= 0) { f1 = b1; f2 = b2; }
+        else { const k = 1 / (sR - sL); f1 = (sR * a1 - sL * b1 + sL * sR * (b - a)) * k; f2 = (sR * a2 - sL * b2 + sL * sR * (b1 - a1)) * k; }
+      }
+      F1[i] = f1; FL[i] = f2 + 0.5 * G * (dL * dL - a * a); FR[i] = f2 + 0.5 * G * (dR * dR - b * b);
+    }
+    const r = dt / DX;
+    for (let c = 0; c < NC; c++) {
+      let dn = d[c] - r * (F1[c + 1] - F1[c]), qn = q[c] - r * (FL[c + 1] - FR[c]);
+      if (dn < 1e-4) { dn = Math.max(dn, 0); qn = 0; }
+      else { let u = qn / dn; u = u / (1 + dt * 0.01 * Math.abs(u) / dn); u = Math.max(-8, Math.min(8, u)); qn = u * dn; }
+      if (st.kinf > 0 && dn > 0 && z[c] > st.zt + 0.02) { const dk = Math.max(0, dn - st.kinf * dt); qn *= dk / dn; dn = dk; }
+      d[c] = dn; q[c] = qn;
+    }
+  }
+  st.step = function (t, z, p) {
+    if (!st.started) { st.t = Math.max(0, t - HDT); for (let c = 0; c < NC; c++) { st.d[c] = Math.max(0, level(st.t) - z[c]); st.q[c] = 0; } st.started = true; }
+    let n = 0; while (st.t < t && n < 12) { sub(st.t, z, p, HDT); st.t += HDT; n++; }
+    if (st.t < t) st.t = t;
+    const d = st.d, lv = level(st.t);
+    let cs = NC - 1; for (let c = 0; c < NC; c++) if (z[c] >= lv) { cs = c; break; }
+    const c0 = Math.max(cs - 8, 0), c1 = Math.min(cs + 25, NC - 1);
+    st.beta = Math.min(0.2, Math.max(0.02, (z[c1] - z[c0]) / ((c1 - c0) * DX)));
+    for (let c = 0; c < NC; c++) {
+      const dc = d[c], d4 = dc * dc * dc * dc, u = dc > 2e-3 ? Math.max(-4, Math.min(4, 1.41421 * dc * st.q[c] / Math.sqrt(d4 + Math.max(d4, 1.6e-7)))) : 0;
+      st.u[c] = u;
+      const dl = d[Math.max(c - 1, 0)], dr = d[Math.min(c + 1, NC - 1)];
+      st.bore[c] = dc > 0.03 && Math.abs(dl - dr) > 0.25 * dc ? 1 : 0;
+      st.draw[c] = dc * (1 + 5 * Math.max(0, 1 - dc / 0.15));
+    }
+    let rz = lv; for (let c = 0; c < NC; c++) { if (d[c] > 0.01) rz = z[c] + d[c]; else break; }
+    const dtm = Math.max(1e-3, st.t - st.lastT); st.lastT = st.t;
+    st.rlp += (rz - st.rlp) * Math.min(1, dtm / 20);
+    st.zt += (st.rlp - st.zt) * Math.min(1, dtm / 30);
+    st.lvlp = (st.lvlp === undefined ? lv : st.lvlp) + (lv - (st.lvlp === undefined ? lv : st.lvlp)) * Math.min(1, dtm / 20);
+    const dev = st.rlp - st.lvlp; st.lwm = (st.lwm || 0) + (dev - (st.lwm || 0)) * Math.min(1, dtm / 90);
+    st.lwv += ((dev - st.lwm) * (dev - st.lwm) - st.lwv) * Math.min(1, dtm / 90); st.lw = Math.sqrt(2 * st.lwv);
+    const g = st.gauge, v = d[Math.floor(X0 / DX)], win = lv > 0.6 * TAMP;
+    if (win) {
+      if (!g.win) { g.cur = []; g.peak = v; g.low = v; g.rising = true; }
+      if (g.rising) { if (v > g.peak) { g.peak = v; g.peakT = st.t; } else if (v < g.peak - 0.03) { g.cur.push([g.peakT, g.peak]); g.rising = false; g.low = v; } }
+      else { if (v < g.low) g.low = v; else if (v > g.low + 0.03) { g.rising = true; g.peak = v; g.peakT = st.t; } }
+    } else if (g.win && g.cur.length > 2) {
+      let s2 = 0; for (const k of g.cur) s2 += k[1];
+      g.a = s2 / g.cur.length; g.T = (g.cur[g.cur.length - 1][0] - g.cur[0][0]) / (g.cur.length - 1); g.S = g.a / g.T; g.n = g.cur.length; g.crests = g.cur;
+    }
+    g.win = win;
+  };
+  return st;
+}
+const $ = (id) => document.getElementById(id);
+const canvas = $('c'), msg = $('msg');
+function fail(text) { msg.textContent = text; msg.style.display = 'flex'; }
+const P = { a: 0.5, T: 6, G: 0 };
+const KE = 0.001, KB = 5, DEPTH = 1.0;
+const VX0 = 6, VX1 = 52, VZ0 = -1.7, VZ1 = 2.0;
+
+async function main() {
+  if (!navigator.gpu) return fail('このブラウザではWebGPUが使えません。AndroidはChrome、iPhoneはiOS 26以降のSafari、PCはChromeかEdgeで開くと動きます。');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return fail('この端末ではWebGPUを使えるGPUが見つかりませんでした。');
+  const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', (e) => fail('描画でエラーが出ました: ' + e.error.message));
+  const ctx = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: 'opaque' });
+
+  const NPC = Math.min(innerWidth, innerHeight) < 700 ? 300 : 600, N = NC * NPC, K = DEPTH / NPC;
+  const z0 = initBed(), baseArr = new Float32Array(NC);
+  for (let c = 0; c < NC; c++) baseArr[c] = z0[c] - DEPTH;
+  const initP = new Float32Array(N * 4);
+  for (let c = 0; c < NC; c++) for (let j = 0; j < NPC; j++) {
+    const o = (c * NPC + j) * 4;
+    initP[o] = (c + Math.random()) * DX; initP[o + 1] = baseArr[c] + (j + Math.random()) * K; initP[o + 2] = 0; initP[o + 3] = -1;
+  }
+  const pbuf = device.createBuffer({ size: initP.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(pbuf, 0, initP);
+  const colArr = new Float32Array(NC * 4);
+  const colBuf = device.createBuffer({ size: colArr.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const cntBuf = device.createBuffer({ size: NC * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  const readBuf = device.createBuffer({ size: NC * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const baseBuf = device.createBuffer({ size: NC * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(baseBuf, 0, baseArr);
+  const ubuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const ud = new Float32Array(16);
+
+  const common = $('common').textContent;
+  const mod = (id) => device.createShaderModule({ code: common + $(id).textContent });
+  const countPipe = device.createComputePipeline({ layout: 'auto', compute: { module: mod('count'), entryPoint: 'main' } });
+  const updPipe = device.createComputePipeline({ layout: 'auto', compute: { module: mod('update'), entryPoint: 'main' } });
+  const gm = mod('grains'), cm = mod('columns');
+  const grainPipe = device.createRenderPipeline({ layout: 'auto', vertex: { module: gm, entryPoint: 'vs' }, fragment: { module: gm, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' } });
+  const colPipe = device.createRenderPipeline({
+    layout: 'auto', vertex: { module: cm, entryPoint: 'vs' },
+    fragment: { module: cm, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } }] },
+    primitive: { topology: 'triangle-list' }
+  });
+  const B = (buffer) => ({ buffer });
+  const bg = (pipe, bufs) => device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: bufs.map((b, i) => ({ binding: i, resource: B(b) })) });
+  const countBind = bg(countPipe, [pbuf, cntBuf]);
+  const updBind = bg(updPipe, [ubuf, pbuf, colBuf, cntBuf, baseBuf]);
+  const grainBind = bg(grainPipe, [ubuf, pbuf]);
+  const colBind = bg(colPipe, [ubuf, colBuf, cntBuf, baseBuf]);
+
+  let h = Float32Array.from(z0), href = Float32Array.from(z0), hydro = makeHydro(11), simT = 0, refT = 0, pending = false, wantRef = false;
+  function onCounts(counts) {
+    const raw = new Float32Array(NC);
+    for (let c = 0; c < NC; c++) raw[c] = baseArr[c] + counts[c] * K;
+    for (let c = 0; c < NC; c++) { let s = 0, n = 0; for (let k = -4; k <= 4; k++) { const cc = c + k; if (cc >= 0 && cc < NC) { s += raw[cc]; n++; } } h[c] = s / n; }
+    if (wantRef) { href.set(h); refT = simT; wantRef = false; }
+  }
+  function resize() {
+    const d = Math.min(window.devicePixelRatio || 1, 2.5);
+    const w = Math.max(1, Math.floor(canvas.clientWidth * d)), hh = Math.max(1, Math.floor(canvas.clientHeight * d));
+    if (canvas.width !== w || canvas.height !== hh) { canvas.width = w; canvas.height = hh; }
+    return d;
+  }
+  function readouts() {
+    const g = hydro.gauge, C = sunamuraC(P, hydro.beta);
+    $('rC').innerHTML = 'C = ' + C.toFixed(0) + ' → ' + (C > 18 ? '<span class="ero">侵食</span>' : '<span class="acc">堆積</span>');
+    $('rS').innerHTML = g.n < 3 ? '<span class="non">次の満潮で計測</span>' : '波峰 ' + (g.a * 100).toFixed(0) + ' cm ／ ' + g.T.toFixed(1) + ' 秒 → ' + (g.S * 100).toFixed(1) + ' cm/s';
+    $('rL').textContent = simT < 60 ? '計測中…' : '振幅 ' + (hydro.lw * 100).toFixed(0) + ' cm';
+    if (!Q) $('rB').innerHTML = '<span class="non">次の干潮で表示</span>';
+    else { const v = Q[Math.floor(X0 / DX)]; $('rB').innerHTML = Math.abs(v) < 0.01 ? '<span class="non">ほぼ0</span>' : v > 0 ? '<span class="acc">岸向き ' + v.toFixed(2) + ' m² → 堆積</span>' : '<span class="ero">沖向き ' + (-v).toFixed(2) + ' m² → 侵食</span>'; }
+  }
+
+  let hLow = Float32Array.from(z0), hPrev = null, Q = null, tideNo = 0, map = null, ovKey = '';
+  const ov = $('ov'), o2 = ov.getContext('2d');
+  function atLowTide() {
+    Q = new Float32Array(NC); let acc = 0;
+    for (let c = NC - 1; c >= 0; c--) { acc += (h[c] - hLow[c]) * DX; Q[c] = acc; }
+    hPrev = hLow; hLow = Float32Array.from(h);
+  }
+  function drawOverlay() {
+    if (!map) return;
+    const key = [map.W, map.H, map.bandC, map.bandH, tideNo, Q ? 1 : 0].join(',');
+    if (key === ovKey) return; ovKey = key;
+    if (ov.width !== map.W || ov.height !== map.H) { ov.width = map.W; ov.height = map.H; }
+    o2.clearRect(0, 0, map.W, map.H);
+    if (!Q) return;
+    const X = (x) => (x - VX0) / (VX1 - VX0) * map.W, Y = (zz) => map.bandC - (zz - (VZ0 + VZ1) / 2) * map.bandH / (VZ1 - VZ0), d = map.dpr;
+    o2.fillStyle = 'rgba(10,12,16,.6)'; o2.fillRect(0, 60 * d, map.W, 116 * d);
+    o2.lineWidth = 1 * d; o2.setLineDash([4 * d, 4 * d]); o2.strokeStyle = 'rgba(255,255,255,.55)'; o2.beginPath();
+    for (let c = 0; c < NC; c += 2) { const px = X((c + 0.5) * DX), py = Y(hPrev[c]); if (c === 0) o2.moveTo(px, py); else o2.lineTo(px, py); }
+    o2.stroke(); o2.setLineDash([]);
+    let qm = 0.05; for (let c = 0; c < NC; c++) qm = Math.max(qm, Math.abs(Q[c]));
+    const amp = 40 * d, y0 = 118 * d;
+    for (const sign of [1, -1]) {
+      o2.fillStyle = sign > 0 ? 'rgba(232,201,138,.75)' : 'rgba(127,196,232,.75)'; o2.beginPath(); o2.moveTo(X(0), y0);
+      for (let c = 0; c < NC; c++) { const v = Q[c] * sign > 0 ? Q[c] : 0; o2.lineTo(X((c + 0.5) * DX), y0 - v / qm * amp); }
+      o2.lineTo(X(LEN), y0); o2.closePath(); o2.fill();
+    }
+    o2.strokeStyle = 'rgba(255,255,255,.4)'; o2.beginPath(); o2.moveTo(0, y0); o2.lineTo(map.W, y0); o2.stroke();
+    o2.strokeStyle = 'rgba(255,255,255,.5)'; o2.beginPath(); o2.moveTo(X(X0), y0 - amp); o2.lineTo(X(X0), y0 + amp); o2.stroke();
+    o2.fillStyle = '#93a1b3'; o2.font = (10 * d) + 'px sans-serif';
+    o2.fillText('岸沖漂砂量（前の干潮→今の干潮）　上が岸向き・下が沖向き', 8 * d, y0 - amp - 8 * d);
+    o2.fillText('平均汀線', X(X0) + 4 * d, y0 + amp + 2 * d);
+    o2.fillText('破線：前の干潮の地形', 8 * d, y0 + amp + 14 * d);
+  }
+  let prev = performance.now(), frameNo = 0;
+  function frame(now) {
+    const dpr = resize();
+    const real = Math.min(0.033, (now - prev) / 1000); prev = now;
+    const W = canvas.width, Hh = canvas.height;
+    const panelH = $('panel').offsetHeight * dpr, topH = 176 * dpr;
+    const bandH = Math.max(80, Math.min(Hh - panelH - topH, W * 0.8)), bandC = topH + (Hh - panelH - topH) / 2;
+    const ypx = (zz) => (bandC - (zz - (VZ0 + VZ1) / 2) * bandH / (VZ1 - VZ0)) / dpr;
+    $('hw').style.top = ypx(TAMP).toFixed(1) + 'px'; $('lw').style.top = ypx(-TAMP).toFixed(1) + 'px';
+    ud[2] = K; ud[3] = TIDE; ud[4] = 1; ud[5] = 1; ud[6] = KE; ud[7] = KB;
+    ud[8] = 2 / (VX1 - VX0); ud[9] = (VX0 + VX1) / 2; ud[10] = (bandH / Hh) * 2 / (VZ1 - VZ0); ud[11] = (VZ0 + VZ1) / 2;
+    ud[12] = 1 - 2 * bandC / Hh; ud[13] = 1.6 * dpr / W; ud[14] = 1.6 * dpr / Hh; ud[15] = 0;
+    const steps = 2;
+    for (let s = 0; s < steps; s++) {
+      simT += real;
+      hydro.step(simT, h, P);
+      if (!isFinite(hydro.d[NC >> 1]) || !isFinite(hydro.q[NC >> 1])) { hydro = makeHydro(11); hydro.step(simT, h, P); }
+      for (let c = 0; c < NC; c++) { const o = c * 4; colArr[o] = hydro.u[c]; colArr[o + 1] = hydro.d[c]; colArr[o + 2] = hydro.bore[c]; let ds = 0, dn = 0; for (let k = -3; k <= 3; k++) { const cc = c + k; if (cc >= 0 && cc < NC) { ds += hydro.draw[cc]; dn++; } } colArr[o + 3] = ds / dn > 0.004 ? h[c] + ds / dn : -99; }
+      ud[0] = real; ud[1] = simT;
+      device.queue.writeBuffer(colBuf, 0, colArr);
+      device.queue.writeBuffer(ubuf, 0, ud);
+      const enc = device.createCommandEncoder();
+      enc.clearBuffer(cntBuf);
+      let cp = enc.beginComputePass(); cp.setPipeline(countPipe); cp.setBindGroup(0, countBind); cp.dispatchWorkgroups(Math.ceil(N / 64)); cp.end();
+      cp = enc.beginComputePass(); cp.setPipeline(updPipe); cp.setBindGroup(0, updBind); cp.dispatchWorkgroups(Math.ceil(N / 64)); cp.end();
+      if (s === steps - 1) {
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), clearValue: { r: 0.04, g: 0.047, b: 0.063, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
+        rp.setPipeline(colPipe); rp.setBindGroup(0, colBind); rp.draw(6, NC, 0, 0);
+        rp.setPipeline(grainPipe); rp.setBindGroup(0, grainBind); rp.draw(6, N);
+        rp.setPipeline(colPipe); rp.setBindGroup(0, colBind); rp.draw(6, NC, 0, NC);
+        rp.end();
+        if (!pending) enc.copyBufferToBuffer(cntBuf, 0, readBuf, 0, NC * 4);
+      }
+      device.queue.submit([enc.finish()]);
+    }
+    if (!pending) {
+      pending = true;
+      readBuf.mapAsync(GPUMapMode.READ).then(() => { onCounts(new Uint32Array(readBuf.getMappedRange())); readBuf.unmap(); pending = false; }, () => { pending = false; });
+    }
+    const tn = Math.floor(simT / TIDE); if (tn > tideNo) { tideNo = tn; atLowTide(); }
+    map = { W, H: Hh, bandC, bandH, dpr }; drawOverlay();
+    if (frameNo++ % 15 === 0) readouts();
+    requestAnimationFrame(frame);
+  }
+  function bind(id, out, key, fmt) {
+    const el = $(id), show = () => { $(out).textContent = fmt(P[key]); };
+    el.addEventListener('input', () => { P[key] = parseFloat(el.value); show(); wantRef = true; refT = simT; });
+    show();
+  }
+  bind('sa', 'oa', 'a', (v) => v.toFixed(2) + ' m');
+  bind('sT', 'oT', 'T', (v) => v.toFixed(1) + ' 秒');
+  bind('sL', 'oL', 'G', (v) => v.toFixed(2));
+  $('reset').addEventListener('click', () => { device.queue.writeBuffer(pbuf, 0, initP); h.set(z0); href.set(z0); refT = simT; hydro = makeHydro(11); hLow = Float32Array.from(z0); hPrev = null; Q = null; ovKey = ''; });
+  requestAnimationFrame(frame);
+}
+$('snd').addEventListener('click', () => {
+  const au = $('bgm'), b = $('snd');
+  if (au.paused) { const pr = au.play(); if (pr && pr.then) pr.then(() => { b.textContent = '曲を止める'; }, () => { b.textContent = '再生できません'; }); else b.textContent = '曲を止める'; }
+  else { au.pause(); b.textContent = '曲を流す'; }
+});
+main().catch((e) => fail('起動できませんでした: ' + (e && e.message ? e.message : e)));
+</script>
+</body>
+</html>
