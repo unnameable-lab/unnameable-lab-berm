@@ -471,7 +471,7 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('c'), msg = $('msg');
 function fail(text) { msg.textContent = text; msg.style.display = 'flex'; }
 const P = { a: 0.5, T: 8, G: 1, M: 1 };
-const PRE = 90;
+const PRE = 40;
 const KE = 0.001, KB = 5, DEPTH = 1.0;
 const VX0 = 2, VX1 = 58, VZ0 = -1.7, VZ1 = 2.0;
 
@@ -608,6 +608,17 @@ async function main() {
     o2.fillText('平均汀線', X(X0) + 4 * d, y0 + amp + 2 * d);
     o2.fillText('破線：前の干潮の地形', 8 * d, y0 + amp + 14 * d);
   }
+  // 早送り中の案内（パネルを畳んでいても見えるよう、画面の中央に出す）
+  function drawWaiting() {
+    if (!map || ffLeft <= 0) return;
+    const d = map.dpr, cx = map.W / 2, cy = map.bandC - map.bandH * 0.18, w = 220 * d, hh = 46 * d, f = 1 - ffLeft / PRE;
+    o2.fillStyle = 'rgba(10,16,26,.72)'; o2.fillRect(cx - w / 2, cy - hh / 2, w, hh);
+    o2.fillStyle = '#d6dee8'; o2.textAlign = 'center'; o2.font = (12 * d) + 'px sans-serif';
+    o2.fillText('沖から波が来ています', cx, cy - 4 * d);
+    o2.fillStyle = 'rgba(255,255,255,.18)'; o2.fillRect(cx - 80 * d, cy + 8 * d, 160 * d, 4 * d);
+    o2.fillStyle = '#7fc4e8'; o2.fillRect(cx - 80 * d, cy + 8 * d, 160 * d * f, 4 * d);
+    o2.textAlign = 'left';
+  }
   let prev = performance.now(), frameNo = 0, ffLeft = PRE;
   function frame(now) {
     const dpr = resize();
@@ -647,7 +658,7 @@ async function main() {
       readBuf.mapAsync(GPUMapMode.READ).then(() => { onCounts(new Uint32Array(readBuf.getMappedRange())); readBuf.unmap(); pending = false; }, () => { pending = false; });
     }
     const tn = Math.floor(simT / TIDE); if (tn > tideNo) { tideNo = tn; atLowTide(); }
-    map = { W, H: Hh, bandC, bandH, dpr }; drawOverlay();
+    map = { W, H: Hh, bandC, bandH, dpr }; drawOverlay(); drawWaiting();
     if (frameNo++ % 15 === 0) readouts();
     requestAnimationFrame(frame);
   }
