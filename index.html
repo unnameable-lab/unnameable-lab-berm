@@ -49,11 +49,10 @@ canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:b
   <div id="more">
   <div class="row"><span class="k">沖の波で見る（砂村のC）</span><span class="v" id="rC">—</span></div>
   <div class="row"><span class="k">遡上域の波（満潮時）</span><span class="v" id="rS">—</span></div>
-  <div class="row"><span class="k">汀線の長周期波（実測）</span><span class="v" id="rL">—</span></div>
   <div class="sl"><label for="sa">波の高さ</label><input id="sa" type="range" min="0.2" max="1.2" step="0.02" value="0.5"><output id="oa"></output></div>
-  <div class="sl"><label for="sT">波の周期</label><input id="sT" type="range" min="4" max="14" step="0.5" value="6"><output id="oT"></output></div>
-  <div class="sl"><label for="sL">波群</label><input id="sL" type="range" min="0" max="1" step="0.05" value="0"><output id="oL"></output></div>
-  <div id="foot"><small>波は岸沖1次元のブシネスク型方程式（沖180 m・水深6 mから計算、砕波と遡上は非線形長波）。砂は限界シールズ数0.05、沈降速度2 cm/sで、向きの規則はありません。地形変化は早送りです。</small><span class="btns"><button id="snd" type="button">曲を流す</button><button id="reset" type="button">浜を戻す</button></span></div>
+  <div class="sl"><label for="sT">波の周期</label><input id="sT" type="range" min="4" max="14" step="0.5" value="8"><output id="oT"></output></div>
+  <div class="sl"><label for="sL">不規則さ</label><input id="sL" type="range" min="0" max="1" step="0.05" value="1"><output id="oL"></output></div>
+  <div id="foot"><small>波は岸沖1次元のブシネスク型方程式（沖約900 m・水深10 mから計算、砕波と遡上は非線形長波）。画面の外の沖には、観測に合わせた干潮位すれすれの平らな段（汀線から約85 m沖まで）と、約250 mのバーを置いています。前浜勾配は1/25。不規則さ0で規則波、1で不規則波（JONSWAP型）。潮位・前浜勾配・バームの高さは論文の図から。潮は大きな干潮から次の大きな干潮まで（約24時間ぶん）を1周期にして、水位を一様に上下させています。砂は限界シールズ数0.05、沈降速度2 cm/sで、向きの規則はありません。地形変化は早送りです。</small><span class="btns"><button id="snd" type="button">曲を流す</button><button id="reset" type="button">浜を戻す</button></span></div>
   </div>
   <audio id="bgm" src="Tidefelt.mp3" loop preload="none"></audio>
 </div>
@@ -232,46 +231,130 @@ fn fs(in: VOut) -> @location(0) vec4f { return in.col; }
 </script>
 <script>
 // 岸沖1次元のブシネスク型方程式（Madsen–Sørensen型の分散項、砕波・遡上域では非線形長波に切り替え）。
-// 有限体積・MUSCL＋HLL・静水圧再構成・乾湿、時間は2段ルンゲクッタ。ページ本体とnodeの検証で同じものを使う。
-const G = 9.81, LEN = 60, NC = 512, DX = LEN / NC, X0 = 22, SLOPE0 = 0.07, TL = 60, TIDE = 150, TAMP = 0.45, HDT = 1 / 120;
-const NH = 1024, DXH = 2 * DX, JS0 = NH - NC / 2, XOFF = LEN - NH * DXH, BMS = 1 / 15;
-function initBed() { const h = new Float32Array(NC), xc = X0 + 1.0 / SLOPE0; for (let c = 0; c < NC; c++) { const x = (c + 0.5) * DX; h[c] = x < xc ? (x - X0) * SLOPE0 : Math.max(0.78, 1.0 - 0.025 * (x - xc)); } return h; }
+// 格子は岸側60 mが0.23 m、沖へ向かって1.2 mまで粗くし、沖へ約900 m・水深10 mまで取る。前浜勾配は1/25。その沖は観測から、干潮位の少し下の平らな段が汀線から約85 m沖まで続き、平均1/60で桟橋先端の水深6.2 mまで（沖のバーつき）、さらに1/100で10 mまで。
+// 有限体積・HLL・静水圧再構成・乾湿、時間は2段ルンゲクッタ。セル境界の値は、沖の滑らかな所では5次の風上補間、
+// 砕波帯・遡上域・格子幅の変わる所では勾配制限つきの2次（MUSCL）。ページ本体とnodeの検証で同じものを使う。
+let SLOPE0 = 0.04, BERMH = 0.95;
+let OFFS = 80, BARD = 27;
+function setOff(v) { OFFS = v; }
+// 沖の海底。汀線から沖58 mまでは研究室の観測（桟橋の水位計の砂面と港空研のレッド測量、2003〜2004年夏）から：
+// 平均汀線から31 m沖で水深0.97 m、40 mで1.15 m、58 m（ch.17）で1.3 mの、干潮位より0.6〜0.7 m低いだけの平らな段（テラス）。
+// その沖は港空研の長期観測の平均像（平均勾配およそ1/60、桟橋先端で水深6.2 m、沖のバー1本）につなぐ。BARD=0なら平らな斜面（旧版）
+function setBar(d) { BARD = d; }
+function offBed(x, zEdge) {
+  if (!BARD) { let zz = zEdge + x / OFFS; if (zz < -6) zz = -6 + (x - (-6 - zEdge) * OFFS) / 100; return Math.max(-10, zz); }
+  const base = (ss) => ss <= 363 ? zEdge + (-6.2 - zEdge) * (ss - X0) / (363 - X0) : Math.max(-10, -6.2 - (ss - 363) / 100);
+  const outer = (ss) => base(ss) + 1.0 * Math.exp(-0.5 * (ss - 250) * (ss - 250) / 900) - 0.5 * Math.exp(-0.5 * (ss - 185) * (ss - 185) / 900);
+  const K = [[X0, zEdge], [31, -0.97], [40, -1.15], [58, -1.3], [58 + BARD, -1.35], [150, outer(150)]];
+  const lin = (ss) => { if (ss >= 150) return outer(ss); let i = 0; while (i < K.length - 2 && ss > K[i + 1][0]) i++; const f = Math.max(0, Math.min(1, (ss - K[i][0]) / (K[i + 1][0] - K[i][0]))); return K[i][1] + (K[i + 1][1] - K[i][1]) * f; };
+  const s = X0 - x; if (s >= 170) return outer(s);
+  let acc = 0; for (let k = -4; k <= 4; k++) acc += lin(Math.max(X0, s + k * 1.5)); return acc / 9;
+}
+function setBeach(s, bh) { SLOPE0 = s; if (bh) BERMH = bh; }
+const G = 9.81, LEN = 60, NC = 512, DX = LEN / NC, X0 = 26, TL = 60, HDT = 1 / 120;
+// 潮位（平均水位を0として）：論文の図-1・図-2から。大きな干潮から次の大きな干潮まで（約24時間）を1周期とし、その間に満潮が2回、浅い干潮が1回入る
+// 大きな干潮 -0.58 m、満潮 +0.25 m前後、間の浅い干潮 -0.08 m
+const TC1 = -0.25, TC2 = -0.25, TC4 = -0.08, TLO = TC1 + TC2 + TC4;
+function tideLevel(t) { const th = 2 * Math.PI * t / TIDE; return TC1 * Math.cos(th) + TC2 * Math.cos(2 * th) + TC4 * Math.cos(4 * th); }
+let THI = 0;
+let TIDE = 300;
+function setTide(v) { TIDE = v; }
+for (let i = 0; i < 2000; i++) THI = Math.max(THI, tideLevel(i * TIDE / 2000));
+const NH = 1024, DXH = 2 * DX, JS0 = NH - NC / 2, BMS = 1 / 15, DXMAX = 1.2, STRETCH = 1.03;
+function initBed() { const h = new Float32Array(NC), xc = X0 + BERMH / SLOPE0; for (let c = 0; c < NC; c++) { const x = (c + 0.5) * DX; h[c] = x < xc ? (x - X0) * SLOPE0 : Math.max(BERMH - 0.22, BERMH - 0.025 * (x - xc)); } return h; }
 function sunamuraC(p, beta) { const H0 = p.a, L0 = 1.56 * p.T * p.T; return (H0 / L0) * Math.pow(beta, 0.27) * Math.pow(0.00018 / L0, -0.67); }
 function waveNumber(w, d) { let k = w / Math.sqrt(G * d); for (let i = 0; i < 30; i++) { const m = k * k * d * d, f = G * k * k * d * (1 + BMS * m) / (1 + (BMS + 1 / 3) * m); k *= Math.sqrt(w * w / f); } return k; }
+const disp2 = (k, d) => { const m = k * k * d * d; return G * k * k * d * (1 + BMS * m) / (1 + (BMS + 1 / 3) * m); };
+function groupSpeed(w, d) { const k = waveNumber(w, d), dk = 1e-3 * k; return (Math.sqrt(disp2(k + dk, d)) - Math.sqrt(disp2(k - dk, d))) / (2 * dk); }
+// 造波境界の補正（長波の特性量で与えるため、短い波ほど小さく入る分を戻す。水深10 mでの実測）
+let GT = [3, 4, 5, 6, 7, 8, 10, 12, 14, 20], GV = [1.71, 1.24, 1.086, 1.039, 1.021, 1.013, 1.007, 1.004, 1, 1];
+function setGain(v) { GV = v; }
+function gain(T) { let i = 0; while (i < GT.length - 2 && T > GT[i + 1]) i++; const f = Math.max(0, Math.min(1, (T - GT[i]) / (GT[i + 1] - GT[i]))); return GV[i] + (GV[i + 1] - GV[i]) * f; }
 function makeHydro(seed) {
-  const st = { u: new Float32Array(NC), d: new Float32Array(NC), bore: new Float32Array(NC), draw: new Float32Array(NC), beta: SLOPE0, t: 0, started: false, kinf: 5e-4, disp: 1,
-    zt: -TAMP, rlp: -TAMP, lwv: 0, lw: 0, lastT: 0, dH: new Float32Array(NH), qH: new Float32Array(NH), zH: new Float32Array(NH), brk: new Uint8Array(NH),
+  const st = { u: new Float32Array(NC), d: new Float32Array(NC), bore: new Float32Array(NC), draw: new Float32Array(NC), beta: SLOPE0, t: 0, tw: 0, off: 0, started: false, kinf: 5e-4, disp: 1, bound: 1, hiord: 1, prefill: 1, tsrc: 1, tamp: 1,
+    zt: TLO, rlp: TLO, lwv: 0, lw: 0, lastT: 0, dH: new Float32Array(NH), qH: new Float32Array(NH), zH: new Float32Array(NH), brk: new Uint8Array(NH),
     gauge: { crests: [], cur: [], win: false, peak: 0, peakT: 0, low: 0, rising: true, a: 0, T: 0, S: 0, n: 0 } };
-  const z = st.zH, zEdge = (0.5 * DX - X0) * SLOPE0;
-  for (let j = 0; j < JS0; j++) z[j] = zEdge + (XOFF + (j + 0.5) * DXH) / 40;
+  const z = st.zH, zEdge = (0.5 * DX - X0) * SLOPE0, dxj = new Float32Array(NH), xcj = new Float32Array(NH);
+  for (let j = JS0; j < NH; j++) { dxj[j] = DXH; xcj[j] = (j - JS0 + 0.5) * DXH; }
+  { let xe = 0, w = DXH; for (let j = JS0 - 1; j >= 0; j--) { w = Math.min(DXMAX, w * STRETCH); dxj[j] = w; xcj[j] = xe - 0.5 * w; xe -= w; } }
+  for (let j = 0; j < JS0; j++) z[j] = offBed(xcj[j], zEdge);
+  // 5次補間を使える所：格子幅が一様な区間
+  const hiOK = new Uint8Array(NH);
+  for (let j = 3; j < JS0 - 3; j++) { let ok = 1; for (let k = -2; k <= 2; k++) if (Math.abs(dxj[j + k] - dxj[j]) > 1e-5) ok = 0; hiOK[j] = ok; }
+  st.hiOK = hiOK;
+  const wLf = new Float32Array(NH), wRf = new Float32Array(NH), dLf = new Float32Array(NH), dRf = new Float32Array(NH), uLf = new Float32Array(NH), uRf = new Float32Array(NH);
+  const up5 = (a, b, c, d, e) => (2 * a - 13 * b + 47 * c + 27 * d - 3 * e) / 60;
+  st.xc = xcj; st.dx = dxj; st.xoff = xcj[0] - 0.5 * dxj[0];
   const F1 = new Float32Array(NH + 1), FL = new Float32Array(NH + 1), FR = new Float32Array(NH + 1);
   const sw = new Float32Array(NH), sd = new Float32Array(NH), su = new Float32Array(NH), uu = new Float32Array(NH), eta = new Float32Array(NH);
   const Rd = new Float32Array(NH), Rq = new Float32Array(NH), ta = new Float32Array(NH), tb = new Float32Array(NH), tc = new Float32Array(NH), tr = new Float32Array(NH), cp = new Float32Array(NH), dpp = new Float32Array(NH);
   const d1 = new Float32Array(NH), q1 = new Float32Array(NH);
   const ph = [1.3 + seed, 4.1 + seed * 0.7];
-  function level(t) { return -TAMP * Math.cos(2 * Math.PI * t / TIDE); }
-  const mm = (a, b) => (a * b <= 0 ? 0 : (Math.abs(a) < Math.abs(b) ? a : b));
+  // 入射波の成分。M=0：規則波＋波群（2成分）、M=1：規則波＋不規則波（JONSWAP型スペクトル、24成分）。Gで混ぜる割合を決め、全体のエネルギーは波高aの規則波と同じにする
+  let ckey = '', clist = [];
+  function comps(p) {
+    const key = p.a + '|' + p.T + '|' + (p.G || 0) + '|' + (p.M || 0) + '|' + (p.L || 0);
+    if (key === ckey) return clist;
+    ckey = key; clist = [];
+    const w1 = 2 * Math.PI / p.T, add = (A, w, phs) => clist.push({ A, w, ph: phs, g: gain(2 * Math.PI / w), k: 0, kd: -1 });
+    if (!p.M) { const th = (p.G || 0) * Math.PI / 4; add(0.5 * p.a * Math.cos(th), w1, ph[0]); add(0.5 * p.a * Math.sin(th), w1 * (1 + p.T / TL), ph[1]); if (p.L) add(p.L, 2 * Math.PI / TL, 0.7); return clist; }
+    const th = (p.G || 0) * Math.PI / 2; add(0.5 * p.a * Math.cos(th), w1, ph[0]);
+    if (th > 0) {
+      let sd = Math.floor(seed * 1000) + 12345; const rnd = () => { sd = (sd * 1664525 + 1013904223) % 4294967296; return sd / 4294967296; };
+      const N = 24, fp = 1 / p.T, f0 = 0.65 * fp, f1 = Math.max(1.08 * fp, Math.min(2.0 * fp, 1 / 3.5)), df = (f1 - f0) / N, tmp = []; let sum = 0;
+      for (let i = 0; i < N; i++) { const f = f0 + (i + 0.2 + 0.6 * rnd()) * df, sg = f < fp ? 0.07 : 0.09, S = Math.pow(f / fp, -5) * Math.exp(-1.25 * Math.pow(fp / f, 4)) * Math.pow(3.3, Math.exp(-((f - fp) * (f - fp)) / (2 * sg * sg * fp * fp))); tmp.push([f, S, 2 * Math.PI * rnd()]); sum += S; }
+      const sc = 0.5 * p.a * Math.sin(th) / Math.sqrt(sum);
+      for (const [f, S, phs] of tmp) add(sc * Math.sqrt(S), 2 * Math.PI * f, phs);
+    }
+    return clist;
+  }
+  function level(t) { return st.tamp * tideLevel(t); }
+  const mm = (a, b) => { if (a * b <= 0) return 0; const c = 0.5 * (a + b), m = Math.min(2 * Math.abs(a), 2 * Math.abs(b), Math.abs(c)); return c > 0 ? m : -m; };
   function rates(t, d, q, p) {
-    const lv = level(t), dx = DXH;
+    const lv = level(t + st.off);
     for (let j = 0; j < NH; j++) uu[j] = d[j] > 1e-3 ? q[j] / d[j] : 0;
+    const brk = st.brk; brk.fill(0);
+    for (let j = 0; j < NH; j++) eta[j] = d[j] > 1e-3 ? z[j] + d[j] - lv : 0;
+    if (st.disp || st.hiord) for (let j = 1; j < NH - 1; j++) {
+      const D = lv - z[j];
+      if (D < 0.3 || d[j] < 0.15 || (d[j] - D) > 0.55 * D || Math.abs(eta[j + 1] - eta[j - 1]) > 0.7 * dxj[j]) { const a = Math.max(0, j - 8), b = Math.min(NH - 1, j + 8); for (let k = a; k <= b; k++) brk[k] = 1; }
+    }
     for (let j = 0; j < NH; j++) {
-      if (j === 0 || j === NH - 1 || d[j] < 0.02 || d[j - 1] < 0.02 || d[j + 1] < 0.02) { sw[j] = 0; sd[j] = 0; su[j] = 0; continue; }
-      sw[j] = mm(z[j] + d[j] - z[j - 1] - d[j - 1], z[j + 1] + d[j + 1] - z[j] - d[j]); sd[j] = mm(d[j] - d[j - 1], d[j + 1] - d[j]); su[j] = mm(uu[j] - uu[j - 1], uu[j + 1] - uu[j]);
+      const w = z[j] + d[j];
+      if (st.hiord && hiOK[j] && !brk[j]) {
+        const w0 = z[j - 2] + d[j - 2], w1 = z[j - 1] + d[j - 1], w3 = z[j + 1] + d[j + 1], w4 = z[j + 2] + d[j + 2];
+        wRf[j] = up5(w0, w1, w, w3, w4); wLf[j] = up5(w4, w3, w, w1, w0);
+        dRf[j] = up5(d[j - 2], d[j - 1], d[j], d[j + 1], d[j + 2]); dLf[j] = up5(d[j + 2], d[j + 1], d[j], d[j - 1], d[j - 2]);
+        uRf[j] = up5(uu[j - 2], uu[j - 1], uu[j], uu[j + 1], uu[j + 2]); uLf[j] = up5(uu[j + 2], uu[j + 1], uu[j], uu[j - 1], uu[j - 2]);
+        continue;
+      }
+      let a = 0, b = 0, c = 0;
+      if (!(j === 0 || j === NH - 1 || d[j] < 0.02 || d[j - 1] < 0.02 || d[j + 1] < 0.02)) {
+        const gl = 2 * dxj[j] / (dxj[j - 1] + dxj[j]), gr = 2 * dxj[j] / (dxj[j + 1] + dxj[j]);
+        a = mm((w - z[j - 1] - d[j - 1]) * gl, (z[j + 1] + d[j + 1] - w) * gr); b = mm((d[j] - d[j - 1]) * gl, (d[j + 1] - d[j]) * gr); c = mm((uu[j] - uu[j - 1]) * gl, (uu[j + 1] - uu[j]) * gr);
+      }
+      wRf[j] = w + 0.5 * a; wLf[j] = w - 0.5 * a; dRf[j] = d[j] + 0.5 * b; dLf[j] = d[j] - 0.5 * b; uRf[j] = uu[j] + 0.5 * c; uLf[j] = uu[j] - 0.5 * c;
     }
     for (let i = 0; i <= NH; i++) {
       let dL, uL, zL, dR, uR, zR;
       if (i === 0) {
         zR = z[0]; dR = d[0]; uR = uu[0]; zL = zR;
-        const d0 = Math.max(0.5, lv - zR), th = (p.G || 0) * Math.PI / 4, w1 = 2 * Math.PI / p.T, w2 = w1 * (1 + p.T / TL);
-        const k1 = waveNumber(w1, d0), k2 = waveNumber(w2, d0), a1 = 0.5 * p.a * Math.cos(th) * Math.sin(w1 * t + ph[0]), a2 = 0.5 * p.a * Math.sin(th) * Math.sin(w2 * t + ph[1]);
-        const ei = a1 + a2, ui = (a1 * w1 / k1 + a2 * w2 / k2) / d0;
+        const d0 = Math.max(0.5, lv - zR), cl = comps(p); let ei = 0, qi = 0;
+        for (const c of cl) { if (c.A === 0) continue; if (Math.abs(c.kd - d0) > 2e-3) { c.k = waveNumber(c.w, d0); c.kd = d0; } const e = c.A * c.g * Math.sin(c.w * t + c.ph); ei += e; qi += e * c.w / c.k; }
+        // 波群に拘束された長周期波（Longuet-Higgins・Stewart）を境界で与える（2成分の波群のときだけ）
+        let eb = 0, ub = 0;
+        if (st.bound && !p.M && cl[1].A > 0) {
+          const w1 = cl[0].w, w2 = cl[1].w, cgv = groupSpeed(w1, d0), nn = cgv * waveNumber(w1, d0) / w1, A1 = cl[0].A, A2 = cl[1].A;
+          eb = -G * A1 * A2 * Math.cos((w2 - w1) * t + ph[1] - ph[0]) * (2 * nn - 0.5) / Math.max(1, G * d0 - cgv * cgv); ub = eb * cgv / d0;
+        }
+        ei += eb; const ui = qi / d0 + ub;
         const Rp = ui + 2 * Math.sqrt(G * Math.max(0.1, d0 + ei)), Rm = uR - 2 * Math.sqrt(G * dR), cg = Math.max(0.5, (Rp - Rm) / 4);
         uL = (Rp + Rm) / 2; dL = cg * cg / G;
       } else if (i === NH) {
         zL = z[NH - 1]; dL = d[NH - 1]; uL = uu[NH - 1]; zR = zL; dR = dL; uR = -uL;
       } else {
-        dL = d[i - 1] + 0.5 * sd[i - 1]; zL = z[i - 1] + d[i - 1] + 0.5 * sw[i - 1] - dL; uL = uu[i - 1] + 0.5 * su[i - 1];
-        dR = d[i] - 0.5 * sd[i]; zR = z[i] + d[i] - 0.5 * sw[i] - dR; uR = uu[i] - 0.5 * su[i];
+        dL = dRf[i - 1]; zL = wRf[i - 1] - dL; uL = uRf[i - 1];
+        dR = dLf[i]; zR = wLf[i] - dR; uR = uLf[i];
       }
       const zm = Math.max(zL, zR), a = Math.max(0, dL + zL - zm), b = Math.max(0, dR + zR - zm);
       let f1 = 0, f2 = 0;
@@ -284,22 +367,15 @@ function makeHydro(seed) {
       F1[i] = f1; FL[i] = f2 + 0.5 * G * (dL * dL - a * a); FR[i] = f2 + 0.5 * G * (dR * dR - b * b);
     }
     for (let j = 0; j < NH; j++) {
-      const dl = d[j] - 0.5 * sd[j], dr = d[j] + 0.5 * sd[j], zl = z[j] + d[j] - 0.5 * sw[j] - dl, zr = z[j] + d[j] + 0.5 * sw[j] - dr;
-      Rd[j] = -(F1[j + 1] - F1[j]) / dx;
-      Rq[j] = -(FL[j + 1] - FR[j]) / dx - G * 0.5 * (dl + dr) * (zr - zl) / dx;
-      eta[j] = d[j] > 1e-3 ? z[j] + d[j] - lv : 0;
+      const zl = wLf[j] - dLf[j], zr = wRf[j] - dRf[j];
+      Rd[j] = -(F1[j + 1] - F1[j]) / dxj[j];
+      Rq[j] = -(FL[j + 1] - FR[j]) / dxj[j] - G * 0.5 * (dLf[j] + dRf[j]) * (zr - zl) / dxj[j];
     }
     if (!st.disp) return;
-    // 砕波・浅い所の判定（分散項を切る範囲）
-    const brk = st.brk; brk.fill(0);
-    for (let j = 1; j < NH - 1; j++) {
-      const D = lv - z[j];
-      if (D < 0.3 || d[j] < 0.15 || (d[j] - D) > 0.55 * D || Math.abs(eta[j + 1] - eta[j - 1]) > 0.7 * dx) { const a = Math.max(0, j - 8), b = Math.min(NH - 1, j + 8); for (let k = a; k <= b; k++) brk[k] = 1; }
-    }
     for (let j = 0; j < NH; j++) {
       const D = Math.max(0, lv - z[j]);
       if (j < 2 || j > NH - 3 || brk[j]) { ta[j] = 0; tb[j] = 1; tc[j] = 0; tr[j] = Rq[j]; continue; }
-      const Dx = -(z[j + 1] - z[j - 1]) / (2 * dx), al = (BMS + 1 / 3) * D * D / (dx * dx), be = D * Dx / (6 * dx);
+      const dx = 0.25 * (dxj[j - 1] + 2 * dxj[j] + dxj[j + 1]), Dx = -(z[j + 1] - z[j - 1]) / (2 * dx), al = (BMS + 1 / 3) * D * D / (dx * dx), be = D * Dx / (6 * dx);
       ta[j] = -al + be; tb[j] = 1 + 2 * al; tc[j] = -al - be;
       const exxx = (eta[j + 2] - 2 * eta[j + 1] + 2 * eta[j - 1] - eta[j - 2]) / (2 * dx * dx * dx), exx = (eta[j + 1] - 2 * eta[j] + eta[j - 1]) / (dx * dx);
       tr[j] = Rq[j] + BMS * G * D * D * D * exxx + 2 * BMS * G * D * D * Dx * exx;
@@ -321,12 +397,37 @@ function makeHydro(seed) {
       if (st.kinf > 0 && dn > 0 && z[j] > st.zt + 0.02) { const dk = Math.max(0, dn - st.kinf * dt); qn *= dk / dn; dn = dk; }
       d[j] = dn; q[j] = qn;
     }
+    // 潮は沖から波として入れず、静水面より低い所の水位を一様に上げ下げする（潮の流れを作らない）
+    if (st.tsrc) { const l0 = level(t + st.off), dl = level(t + dt + st.off) - l0; if (dl !== 0) for (let j = 0; j < NH; j++) if (d[j] > 0.01 && z[j] < l0) d[j] = Math.max(0, d[j] + dl); }
   }
+  // 沖の水深3 m以深を、線形理論の進行波（浅水変形つき）であらかじめ満たす。沖から波が届くのを待たずに済む
+  function fill(p) {
+    const lv = level(st.t), cl = comps(p), d0 = Math.max(0.5, lv - z[0]), cg0 = cl.map((c) => groupSpeed(c.w, d0)), phi = cl.map(() => 0);
+    let xp = st.xoff;
+    for (let j = 0; j < JS0; j++) {
+      const D = lv - z[j]; if (D < 2.5) break;
+      const tp = Math.min(1, (D - 2.5) / 1.5), sm = tp * tp * (3 - 2 * tp); let e = 0, q = 0;
+      for (let i = 0; i < cl.length; i++) { const c = cl[i], k = waveNumber(c.w, D); phi[i] += k * (xcj[j] - xp); if (c.A === 0) continue; const ei = c.A * Math.sqrt(cg0[i] / groupSpeed(c.w, D)) * sm * Math.sin(c.w * st.tw + c.ph - phi[i]); e += ei; q += ei * c.w / k; }
+      xp = xcj[j]; st.dH[j] = D + e; st.qH[j] = q;
+    }
+  }
+  st.refill = function (p) { if (st.started) fill(p); };
   st.step = function (t, zs, p) {
     for (let j = JS0; j < NH; j++) { const c = (j - JS0) * 2; z[j] = 0.5 * (zs[c] + zs[c + 1]); }
-    if (!st.started) { st.t = Math.max(0, t - HDT); for (let j = 0; j < NH; j++) { st.dH[j] = Math.max(0, level(st.t) - z[j]); st.qH[j] = 0; } st.started = true; }
-    let n = 0; while (st.t < t && n < 12) { sub(st.t, p, HDT); st.t += HDT; n++; }
+    if (!st.started) { st.t = Math.max(0, t - HDT); st.tw = 0; for (let j = 0; j < NH; j++) { st.dH[j] = Math.max(0, level(st.t) - z[j]); st.qH[j] = 0; } st.started = true; }
+    let n = 0; while (st.t < t && n < 12) { st.off = st.t - st.tw; sub(st.tw, p, HDT); st.t += HDT; st.tw += HDT; n++; }
     if (st.t < t) st.t = t;
+    st.post(zs);
+  };
+  // 潮を止めたまま波だけ先へ進める（沖から波が届くまでの早送り）
+  st.ff = function (sec, zs, p) {
+    for (let j = JS0; j < NH; j++) { const c = (j - JS0) * 2; z[j] = 0.5 * (zs[c] + zs[c + 1]); }
+    if (!st.started) { st.tw = 0; for (let j = 0; j < NH; j++) { st.dH[j] = Math.max(0, level(st.t) - z[j]); st.qH[j] = 0; } st.started = true; if (st.prefill) fill(p); }
+    const n = Math.round(sec / HDT); st.off = st.t - st.tw;
+    for (let i = 0; i < n; i++) { sub(st.tw, p, HDT); st.tw += HDT; st.off = st.t - st.tw; }
+    st.post(zs);
+  };
+  st.post = function (zs) {
     const d = st.d, lv = level(st.t);
     for (let c = 0; c < NC; c++) {
       const j = JS0 + (c >> 1), dc = st.dH[j], d4 = dc * dc * dc * dc;
@@ -343,17 +444,24 @@ function makeHydro(seed) {
     const dtm = Math.max(1e-3, st.t - st.lastT); st.lastT = st.t;
     st.rlp += (rz - st.rlp) * Math.min(1, dtm / 20);
     st.zt += (st.rlp - st.zt) * Math.min(1, dtm / 30);
-    const lvin = zs[0] + d[0]; st.lvlp = (st.lvlp === undefined ? lvin : st.lvlp) + (lvin - (st.lvlp === undefined ? lvin : st.lvlp)) * Math.min(1, dtm / 20);
-    const dev = st.rlp - st.lvlp; st.lwm = (st.lwm || 0) + (dev - (st.lwm || 0)) * Math.min(1, dtm / 90);
+    // 汀線の長周期成分：汀線と沖側(x=0)の水位をそれぞれ2段の低域通過にかけ、その差の変動を見る（潮を打ち消す）
+    const k5 = Math.min(1, dtm / 5), so = zs[0] + d[0];
+    if (st.s1 === undefined) { st.s1 = rz; st.s2 = rz; st.o1 = so; st.o2 = so; st.lwm = 0; }
+    st.s1 += (rz - st.s1) * k5; st.s2 += (st.s1 - st.s2) * k5; st.o1 += (so - st.o1) * k5; st.o2 += (st.o1 - st.o2) * k5;
+    const dev = st.s2 - st.o2; st.lwm += (dev - st.lwm) * Math.min(1, dtm / 60);
     st.lwv += ((dev - st.lwm) * (dev - st.lwm) - st.lwv) * Math.min(1, dtm / 90); st.lw = Math.sqrt(2 * st.lwv);
-    const g = st.gauge, v = d[Math.floor(X0 / DX)], win = lv > 0.6 * TAMP;
+    const g = st.gauge, v = d[Math.floor(X0 / DX)], win = lv > 0.1;
+    // 遡上域の波（論文の定義）：満潮前後に平均汀線の水位計で、砂面から測った波峰高 as と、波峰から次の波峰までの時間 Ts を一波ごとに求めて平均する
+    // 波峰の数え方は論文に書かれていないので、峰から3割（最低3 cm）下がったら一波と数える
     if (win) {
       if (!g.win) { g.cur = []; g.peak = v; g.peakT = st.t; g.low = v; g.rising = true; }
-      if (g.rising) { if (v > g.peak) { g.peak = v; g.peakT = st.t; } else if (v < g.peak - 0.03) { g.cur.push([g.peakT, g.peak]); g.rising = false; g.low = v; } }
-      else { if (v < g.low) g.low = v; else if (v > g.low + 0.03) { g.rising = true; g.peak = v; g.peakT = st.t; } }
+      if (g.rising) { if (v > g.peak) { g.peak = v; g.peakT = st.t; } else if (v < g.peak - Math.max(0.03, 0.3 * g.peak)) { g.cur.push([g.peakT, g.peak]); g.rising = false; g.low = v; } }
+      else { if (v < g.low) g.low = v; else if (v > g.low + Math.max(0.03, 0.3 * g.cur[g.cur.length - 1][1])) { g.rising = true; g.peak = v; g.peakT = st.t; } }
     } else if (g.win && g.cur.length > 2) {
-      let s2 = 0; for (const k of g.cur) s2 += k[1];
-      g.a = s2 / g.cur.length; g.T = (g.cur[g.cur.length - 1][0] - g.cur[0][0]) / (g.cur.length - 1); g.S = g.a / g.T; g.n = g.cur.length; g.crests = g.cur;
+      // 直近2回の満潮ぶんを合わせて平均する
+      const sets = g.prev ? [g.prev, g.cur] : [g.cur]; let s2 = 0, n = 0, span = 0, gaps = 0;
+      for (const cs of sets) { for (const k of cs) s2 += k[1]; n += cs.length; span += cs[cs.length - 1][0] - cs[0][0]; gaps += cs.length - 1; }
+      g.a = s2 / n; g.T = span / gaps; g.S = g.a / g.T; g.n = n; g.crests = g.cur; g.prev = g.cur;
     }
     g.win = win;
   };
@@ -362,9 +470,10 @@ function makeHydro(seed) {
 const $ = (id) => document.getElementById(id);
 const canvas = $('c'), msg = $('msg');
 function fail(text) { msg.textContent = text; msg.style.display = 'flex'; }
-const P = { a: 0.5, T: 6, G: 0 };
+const P = { a: 0.5, T: 8, G: 1, M: 1 };
+const PRE = 90;
 const KE = 0.001, KB = 5, DEPTH = 1.0;
-const VX0 = 6, VX1 = 52, VZ0 = -1.7, VZ1 = 2.0;
+const VX0 = 2, VX1 = 58, VZ0 = -1.7, VZ1 = 2.0;
 
 async function main() {
   if (!navigator.gpu) return fail('このブラウザではWebGPUが使えません。AndroidはChrome、iPhoneはiOS 26以降のSafari、PCはChromeかEdgeで開くと動きます。');
@@ -429,9 +538,9 @@ async function main() {
   function readouts() {
     const g = hydro.gauge, C = sunamuraC(P, hydro.beta);
     $('rC').innerHTML = 'C = ' + C.toFixed(0) + ' → ' + (C > 18 ? '<span class="ero">侵食</span>' : '<span class="acc">堆積</span>');
-    $('rS').innerHTML = g.n < 3 ? '<span class="non">次の満潮で計測</span>' : g.n + '波 ／ 波峰 ' + (g.a * 100).toFixed(0) + ' cm ／ ' + g.T.toFixed(1) + ' 秒 → ' + (g.S * 100).toFixed(1) + ' cm/s';
-    $('rL').textContent = simT < 60 ? '計測中…' : '振幅 ' + (hydro.lw * 100).toFixed(0) + ' cm';
-    if (!Q) $('rB').innerHTML = '<span class="non">次の干潮で表示</span>';
+    $('rS').innerHTML = g.n < 3 ? '<span class="non">次の満潮で計測</span>' : g.n + '波 ／ 波峰高 ' + (g.a * 100).toFixed(0) + ' cm ／ ' + g.T.toFixed(1) + ' 秒 → ' + (g.S * 100).toFixed(1) + ' cm/s';
+    if (ffLeft > 0) $('rB').innerHTML = '<span class="non">波を岸まで運んでいます… ' + Math.round(100 * (1 - ffLeft / PRE)) + '%</span>';
+    else if (!Q) $('rB').innerHTML = '<span class="non">次の干潮で表示</span>';
     else { const v = Q[Math.floor(X0 / DX)]; $('rB').innerHTML = Math.abs(v) < 0.01 ? '<span class="non">ほぼ0</span>' : v > 0 ? '<span class="acc">岸向き ' + v.toFixed(2) + ' m² → 堆積</span>' : '<span class="ero">沖向き ' + (-v).toFixed(2) + ' m² → 侵食</span>'; }
   }
 
@@ -442,7 +551,7 @@ async function main() {
     for (let c = NC - 1; c >= 0; c--) { acc += (h[c] - hLow[c]) * DX; Q[c] = acc; }
     hPrev = hLow; hLow = Float32Array.from(h);
   }
-  const PILES = [9, 24, 39], GAUGES = [7, 12, 17, 22, 27, 32, 37, 42, 47];
+  const PILES = [10, 26, 42], GAUGES = [6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 56];
   function drawOverlay() {
     if (!map) return;
     if (ov.width !== map.W || ov.height !== map.H) { ov.width = map.W; ov.height = map.H; }
@@ -452,7 +561,7 @@ async function main() {
     o2.font = (10 * d) + 'px sans-serif';
     // 満潮・干潮の水位
     o2.lineWidth = 1 * d; o2.strokeStyle = 'rgba(255,255,255,.24)'; o2.setLineDash([3 * d, 5 * d]);
-    for (const [zz, lab] of [[TAMP, 'H.W.'], [-TAMP, 'L.W.']]) { o2.beginPath(); o2.moveTo(0, Y(zz)); o2.lineTo(map.W, Y(zz)); o2.stroke(); o2.fillStyle = '#93a1b3'; o2.textAlign = 'right'; o2.fillText(lab, map.W - 8 * d, Y(zz) - 4 * d); }
+    for (const [zz, lab] of [[THI, 'H.W.'], [TLO, 'L.W.']]) { o2.beginPath(); o2.moveTo(0, Y(zz)); o2.lineTo(map.W, Y(zz)); o2.stroke(); o2.fillStyle = '#93a1b3'; o2.textAlign = 'right'; o2.fillText(lab, map.W - 8 * d, Y(zz) - 4 * d); }
     o2.textAlign = 'left';
     // 前の干潮の地形
     if (Q) {
@@ -499,7 +608,7 @@ async function main() {
     o2.fillText('平均汀線', X(X0) + 4 * d, y0 + amp + 2 * d);
     o2.fillText('破線：前の干潮の地形', 8 * d, y0 + amp + 14 * d);
   }
-  let prev = performance.now(), frameNo = 0;
+  let prev = performance.now(), frameNo = 0, ffLeft = PRE;
   function frame(now) {
     const dpr = resize();
     const real = Math.min(0.033, (now - prev) / 1000); prev = now;
@@ -509,19 +618,20 @@ async function main() {
     ud[2] = K; ud[3] = TIDE; ud[4] = 1; ud[5] = 1; ud[6] = KE; ud[7] = KB;
     ud[8] = 2 / (VX1 - VX0); ud[9] = (VX0 + VX1) / 2; ud[10] = (bandH / Hh) * 2 / (VZ1 - VZ0); ud[11] = (VZ0 + VZ1) / 2;
     ud[12] = 1 - 2 * bandC / Hh; ud[13] = 1.6 * dpr / W; ud[14] = 1.6 * dpr / Hh; ud[15] = 0;
+    if (ffLeft > 0) { const t0 = performance.now(); do { const sec = Math.min(0.1, ffLeft); hydro.ff(sec, h, P); ffLeft -= sec; } while (ffLeft > 0 && performance.now() - t0 < 7); }
     const steps = 2;
     for (let s = 0; s < steps; s++) {
-      simT += real;
-      hydro.step(simT, h, P);
+      if (ffLeft <= 0) { simT += real; hydro.step(simT, h, P); }
       if (!isFinite(hydro.dH[100]) || !isFinite(hydro.qH[NH - 200])) { hydro = makeHydro(11); hydro.step(simT, h, P); }
-      for (let c = 0; c < NC; c++) { const o = c * 4; colArr[o] = hydro.u[c]; colArr[o + 1] = hydro.d[c]; colArr[o + 2] = hydro.bore[c]; let ds = 0, dn = 0; for (let k = -3; k <= 3; k++) { const cc = c + k; if (cc >= 0 && cc < NC) { ds += hydro.draw[cc]; dn++; } } colArr[o + 3] = ds / dn > 0.004 ? h[c] + ds / dn : -99; }
+      if (ffLeft > 0) { const lv = tideLevel(simT); for (let c = 0; c < NC; c++) { const o = c * 4; colArr[o] = 0; colArr[o + 1] = Math.max(0, lv - h[c]); colArr[o + 2] = 0; colArr[o + 3] = h[c] < lv - 0.004 ? lv : -99; } }
+      else for (let c = 0; c < NC; c++) { const o = c * 4; colArr[o] = hydro.u[c]; colArr[o + 1] = hydro.d[c]; colArr[o + 2] = hydro.bore[c]; let ds = 0, dn = 0; for (let k = -3; k <= 3; k++) { const cc = c + k; if (cc >= 0 && cc < NC) { ds += hydro.draw[cc]; dn++; } } colArr[o + 3] = ds / dn > 0.004 ? h[c] + ds / dn : -99; }
       ud[0] = real; ud[1] = simT;
       device.queue.writeBuffer(colBuf, 0, colArr);
       device.queue.writeBuffer(ubuf, 0, ud);
       const enc = device.createCommandEncoder();
       enc.clearBuffer(cntBuf);
       let cp = enc.beginComputePass(); cp.setPipeline(countPipe); cp.setBindGroup(0, countBind); cp.dispatchWorkgroups(Math.ceil(N / 64)); cp.end();
-      cp = enc.beginComputePass(); cp.setPipeline(updPipe); cp.setBindGroup(0, updBind); cp.dispatchWorkgroups(Math.ceil(N / 64)); cp.end();
+      if (ffLeft <= 0) { cp = enc.beginComputePass(); cp.setPipeline(updPipe); cp.setBindGroup(0, updBind); cp.dispatchWorkgroups(Math.ceil(N / 64)); cp.end(); }
       if (s === steps - 1) {
         const rp = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), clearValue: { r: 0.04, g: 0.047, b: 0.063, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
         rp.setPipeline(colPipe); rp.setBindGroup(0, colBind); rp.draw(6, NC, 0, 0);
@@ -544,12 +654,13 @@ async function main() {
   function bind(id, out, key, fmt) {
     const el = $(id), show = () => { $(out).textContent = fmt(P[key]); };
     el.addEventListener('input', () => { P[key] = parseFloat(el.value); show(); wantRef = true; refT = simT; });
+    el.addEventListener('change', () => { hydro.refill(P); });
     show();
   }
   bind('sa', 'oa', 'a', (v) => v.toFixed(2) + ' m');
   bind('sT', 'oT', 'T', (v) => v.toFixed(1) + ' 秒');
   bind('sL', 'oL', 'G', (v) => v.toFixed(2));
-  $('reset').addEventListener('click', () => { device.queue.writeBuffer(pbuf, 0, initP); h.set(z0); href.set(z0); refT = simT; hydro = makeHydro(11); hLow = Float32Array.from(z0); hPrev = null; Q = null; });
+  $('reset').addEventListener('click', () => { device.queue.writeBuffer(pbuf, 0, initP); h.set(z0); href.set(z0); refT = simT; hydro = makeHydro(11); ffLeft = PRE; hLow = Float32Array.from(z0); hPrev = null; Q = null; });
   requestAnimationFrame(frame);
 }
 const panel = $('panel'), tg = $('tg');
