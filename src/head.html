@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berm — 遡上域の砂</title>
+<link rel="artifact-thumbnail" href="berm_thumb.png">
+<meta property="og:title" content="Berm — 遡上域の砂">
+<meta property="og:description" content="砂浜の岸沖断面を砂粒で作り、潮と波が砂を運ぶ様子を見る。海岸工学講演会論文より 2009。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://unnameable-lab.github.io/unnameable-lab-berm/">
+<meta property="og:image" content="https://unnameable-lab.github.io/unnameable-lab-berm/berm_thumb.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://unnameable-lab.github.io/unnameable-lab-berm/berm_thumb.png">
+<style>
+html,body{margin:0;height:100%;background:#0a0c10;color:#d6dbe2;font-family:-apple-system,"Hiragino Sans","Yu Gothic",sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#ov{pointer-events:none}
+#head{position:fixed;left:16px;top:12px;right:16px;pointer-events:none}
+#head b{font-weight:500;font-size:17px;font-style:italic;letter-spacing:.04em}
+#head span{display:block;font-size:11px;color:#8794a5;margin-top:2px;line-height:1.5}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:10px 16px 14px;background:rgba(10,12,16,.82);max-width:720px;margin:0 auto}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+.row .k{color:#93a1b3}.row .v{font-variant-numeric:tabular-nums;white-space:nowrap}
+.acc{color:#e8c98a}.ero{color:#7fc4e8}.non{color:#93a1b3}
+.sl{display:grid;grid-template-columns:5.2em 1fr 3.6em;gap:8px;align-items:center;font-size:12px;margin-top:7px}
+.sl label{color:#93a1b3}.sl input{width:100%;min-width:0;accent-color:#e8c98a}.sl output{text-align:right;font-variant-numeric:tabular-nums}
+.row.top{align-items:center;border-bottom:0}
+.row.top .v{margin-left:auto}
+#tg{font:inherit;font-size:13px;color:#d6dbe2;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:6px 12px;margin-left:10px}
+#panel.min #more{display:none}
+#more .row:first-child{border-top:1px solid rgba(255,255,255,.07)}
+#foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:9px}
+#foot small{font-size:10.5px;color:#6f7b8b;line-height:1.5}
+.btns{display:flex;flex-direction:column;gap:6px}
+#foot button{font:inherit;font-size:12px;color:#d6dbe2;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:7px 10px;white-space:nowrap}
+.wl{position:fixed;left:0;right:0;height:0;border-top:1px dashed rgba(255,255,255,.26);pointer-events:none}
+.wl span{position:absolute;right:8px;top:-15px;font-size:10px;color:#93a1b3}
+#msg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:28px;text-align:center;font-size:14px;line-height:1.8;background:#0a0c10}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="ov"></canvas>
+<div id="head"><b>Berm</b><span id="sub">遡上域の砂 ／ 海岸工学講演会論文より 2009</span></div>
+<div id="panel">
+  <div class="row top"><span class="k">漂砂量（平均汀線）</span><span class="v" id="rB">—</span><button id="tg" type="button" aria-label="操作を開く・閉じる">▲</button></div>
+  <div id="more">
+  <div class="row"><span class="k">沖の波で見る（砂村のC）</span><span class="v" id="rC">—</span></div>
+  <div class="row"><span class="k">遡上域の波（満潮時）</span><span class="v" id="rS">—</span></div>
+  <div class="sl"><label for="sa">波の高さ</label><input id="sa" type="range" min="0.2" max="1.2" step="0.02" value="0.5"><output id="oa"></output></div>
+  <div class="sl"><label for="sT">波の周期</label><input id="sT" type="range" min="4" max="14" step="0.5" value="8"><output id="oT"></output></div>
+  <div class="sl"><label for="sL">不規則さ</label><input id="sL" type="range" min="0" max="1" step="0.05" value="1"><output id="oL"></output></div>
+  <div id="foot"><small>波は岸沖1次元のブシネスク型方程式（沖約900 m・水深10 mから計算、砕波と遡上は非線形長波）。画面の外の沖には、観測に合わせた干潮位すれすれの平らな段（汀線から約85 m沖まで）と、約250 mのバーを置いています。前浜勾配は1/25。不規則さ0で規則波、1で不規則波（JONSWAP型）。潮位・前浜勾配・バームの高さは論文の図から。潮は大きな干潮から次の大きな干潮まで（約24時間ぶん）を1周期にして、水位を一様に上下させています。砂は限界シールズ数0.05、沈降速度2 cm/sで、向きの規則はありません。地形変化は早送りです。</small><span class="btns"><button id="snd" type="button">曲を流す</button><button id="reset" type="button">浜を戻す</button></span></div>
+  </div>
+  <audio id="bgm" src="Tidefelt.mp3" loop preload="none"></audio>
+</div>
+<div id="msg"></div>

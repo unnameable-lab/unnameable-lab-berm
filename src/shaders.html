@@ -1,0 +1,172 @@
+<script type="text/wgsl" id="common">
+struct U {
+  dt: f32, time: f32, k: f32, tide: f32,
+  effUp: f32, effBack: f32, Ke: f32, kb: f32,
+  sx: f32, x0: f32, sy: f32, zmid: f32,
+  yc: f32, gsx: f32, gsy: f32, pad: f32,
+};
+struct P { pos: vec2f, state: f32, tdep: f32 };
+const NC: u32 = 512u;
+const LEN: f32 = 60.0;
+const DX: f32 = 60.0 / 512.0;
+fn colOf(x: f32) -> u32 { return u32(clamp(x / DX, 0.0, 511.0)); }
+</script>
+
+<script type="text/wgsl" id="count">
+@group(0) @binding(0) var<storage, read> ps: array<P>;
+@group(0) @binding(1) var<storage, read_write> cnt: array<atomic<u32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= arrayLength(&ps)) { return; }
+  let p = ps[i];
+  if (p.state < 0.5) { atomicAdd(&cnt[colOf(p.pos.x)], 1u); }
+}
+</script>
+
+<script type="text/wgsl" id="update">
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> ps: array<P>;
+@group(0) @binding(2) var<storage, read> cols: array<vec4f>;
+@group(0) @binding(3) var<storage, read> cnt: array<u32>;
+@group(0) @binding(4) var<storage, read> base: array<f32>;
+
+const DELTA: f32 = 0.02;
+const DMIN: f32 = 0.003;
+const DFULL: f32 = 0.012;
+const UC: f32 = 0.12;
+const THC: f32 = 0.05;
+const WS: f32 = 0.02;
+const HMIX: f32 = 0.04;
+const CTH: f32 = 3.43;
+
+fn pcg(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+fn rnd(seed: ptr<function, u32>) -> f32 {
+  *seed = pcg(*seed);
+  return f32(*seed) / 4294967295.0;
+}
+fn bed(c: u32) -> f32 { return base[c] + f32(cnt[c]) * u.k; }
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= arrayLength(&ps)) { return; }
+  var p = ps[i];
+  var seed = i * 1973u + u32(u.time * 613.0) * 9277u + 1u;
+  let c = colOf(p.pos.x);
+  let hc = bed(c);
+  let f = cols[c];
+  if (p.state < 0.5) {
+    if (p.pos.y > hc) { p.pos.y = hc - rnd(&seed) * DELTA; }
+    if (p.pos.y >= hc - DELTA) {
+      let cl = max(c, 1u) - 1u;
+      let cr = min(c + 1u, NC - 1u);
+      let lim = 0.02;
+      let r = rnd(&seed);
+      if (hc - bed(cl) > lim && r < 0.35) {
+        p.pos.x = p.pos.x - DX;
+        p.pos.y = bed(cl);
+      } else if (hc - bed(cr) > lim && r < 0.35) {
+        p.pos.x = p.pos.x + DX;
+        p.pos.y = bed(cr);
+      } else if (f.y > DMIN) {
+        let th = CTH * f.x * f.x;
+        var eff = u.effBack;
+        if (f.x > 0.0) { eff = u.effUp; }
+        let e = u.Ke * pow(max(th - THC, 0.0), 1.5) * (1.0 + u.kb * f.z) * min(1.0, f.y / DFULL) * eff;
+        let prob = min(0.1, e * u.dt / DELTA);
+        if (rnd(&seed) < prob) {
+          p.state = 1.0;
+          p.pos.y = hc + 0.004 + rnd(&seed) * f.y * 0.6;
+        }
+      }
+    }
+  } else {
+    let tau = max(0.3, min(0.5 * f.y, HMIX) / WS);
+    if (f.y <= DMIN || abs(f.x) < UC || rnd(&seed) < u.dt / tau) {
+      p.pos.x = clamp(p.pos.x + (rnd(&seed) - 0.5) * 0.8, 0.3, LEN - 0.3);
+      p.pos.y = bed(colOf(p.pos.x));
+      p.state = 0.0;
+      p.tdep = u.time;
+    } else {
+      p.pos.x = clamp(p.pos.x + f.x * u.dt, 0.3, LEN - 0.3);
+      let c2 = colOf(p.pos.x);
+      p.pos.y = bed(c2) + 0.004 + rnd(&seed) * cols[c2].y * 0.6;
+    }
+  }
+  ps[i] = p;
+}
+</script>
+
+<script type="text/wgsl" id="grains">
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> ps: array<P>;
+struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec3f };
+fn hashf(v: u32) -> f32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return f32((w >> 22u) ^ w) / 4294967295.0;
+}
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  var q = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+  let p = ps[ii];
+  let n = hashf(ii);
+  var col = vec3f(0.62, 0.53, 0.38) * (0.8 + 0.35 * n);
+  var s = 1.0;
+  if (p.state > 0.5) {
+    col = vec3f(0.98, 0.88, 0.62);
+    s = 1.0;
+  } else if (p.tdep >= 0.0) {
+    let band = u32(p.tdep / u.tide) % 4u;
+    var pal = array<vec3f, 4>(vec3f(0.93, 0.80, 0.52), vec3f(0.55, 0.36, 0.22), vec3f(0.86, 0.62, 0.36), vec3f(0.42, 0.33, 0.30));
+    col = pal[band] * (0.85 + 0.25 * n);
+  }
+  var o: VOut;
+  let cx = (p.pos.x - u.x0) * u.sx;
+  let cy = u.yc + (p.pos.y - u.zmid) * u.sy;
+  o.pos = vec4f(cx + q[vi].x * u.gsx * s, cy + q[vi].y * u.gsy * s, 0.0, 1.0);
+  o.col = col;
+  return o;
+}
+@fragment
+fn fs(in: VOut) -> @location(0) vec4f { return vec4f(in.col, 1.0); }
+</script>
+
+<script type="text/wgsl" id="columns">
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> cols: array<vec4f>;
+@group(0) @binding(2) var<storage, read> cnt: array<u32>;
+@group(0) @binding(3) var<storage, read> base: array<f32>;
+struct VOut { @builtin(position) pos: vec4f, @location(0) col: vec4f };
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  var q = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+  let c = ii % NC;
+  let water = ii >= NC;
+  let hb = base[c] + f32(cnt[c]) * u.k;
+  var z0 = -6.0;
+  var z1 = base[c] + 0.01;
+  var col = vec4f(0.585, 0.5, 0.358, 1.0);
+  if (water) {
+    z0 = hb;
+    let w = max(cols[c].w - hb, 0.0);
+    z1 = hb + w;
+    let a = clamp(0.3 + w * 0.8, 0.0, 0.62);
+    col = vec4f(vec3f(0.2, 0.56, 0.68) * a, a);
+    if (w < 0.004) { z1 = z0; }
+  }
+  let x = (f32(c) + q[vi].x) * DX;
+  let z = mix(z0, z1, q[vi].y);
+  var o: VOut;
+  o.pos = vec4f((x - u.x0) * u.sx, u.yc + (z - u.zmid) * u.sy, 0.0, 1.0);
+  o.col = col;
+  return o;
+}
+@fragment
+fn fs(in: VOut) -> @location(0) vec4f { return in.col; }
+</script>
